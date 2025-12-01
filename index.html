@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <title>カスタム計算機（関数＆テンプレート付き）</title>
+  <title>カスタム計算機（JSON保存付き）</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <!-- 見た目用（無くても動く） -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -17,12 +17,9 @@
 
   <!-- JSX を Babel で変換する設定 -->
   <script type="text/babel" data-presets="env,react">
-  const { useState, useEffect } = React;
+  const { useState, useRef } = React;
 
-  const STORAGE_KEY = "customCalculator_v2";           // 単発保存用
-  const TEMPLATE_KEY = "customCalculator_templates_v1"; // テンプレート一覧用
-
-  // 演算子・記号ボタン
+  // 演算子・記号ボタンの定義
   const OP_TOKENS = [
     { label: "+", token: "+" },
     { label: "-", token: "-" },
@@ -32,51 +29,8 @@
     { label: ")", token: ")" },
   ];
 
-  // 関数ボタン（すべてラジアン）
-  const FUNC_TOKENS = [
-    { label: "sqrt( )", token: "sqrt(" },
-    { label: "sin( )",  token: "sin(" },
-    { label: "cos( )",  token: "cos(" },
-    { label: "tan( )",  token: "tan(" },
-    { label: "log( )",  token: "log(" }, // 常用対数 log10
-    { label: "ln( )",   token: "ln(" },  // 自然対数
-  ];
-
-  // 定数ボタン
-  const CONST_TOKENS = [
-    { label: "π", token: "pi" },
-    { label: "e", token: "e"  },
-  ];
-
-  // 初期データ
-  const INITIAL_FIELDS = [
-    { id: 1, name: "数値1", value: "" },
-    { id: 2, name: "数値2", value: "" },
-  ];
-
-  const INITIAL_FORMULAS = [
-    { id: 1, label: "合計", expression: "field1 + field2" },
-  ];
-
-  // 関数実装（ラジアン前提）
-  const FUNCTIONS = {
-    sqrt: (x) => Math.sqrt(x),
-    sin:  (x) => Math.sin(x),       // rad
-    cos:  (x) => Math.cos(x),       // rad
-    tan:  (x) => Math.tan(x),       // rad
-    log:  (x) => Math.log10(x),     // 常用対数 log10
-    ln:   (x) => Math.log(x),       // 自然対数
-  };
-
-  // 定数
-  const CONSTANTS = {
-    pi: Math.PI,
-    e:  Math.E,
-  };
-
   // --- 安全な式評価エンジン ---
-  // サポート: 数値, 変数名(field1, calc2 など), 定数(pi,e),
-  //            単項関数 sqrt/sin/cos/tan/log/ln, + - * /, 括弧 ()
+  // サポート: 数値, 変数名(field1, calc2 など), + - * /, 括弧 ()
   function tokenize(expr) {
     const tokens = [];
     let i = 0;
@@ -111,7 +65,7 @@
         continue;
       }
 
-      // 識別子 (変数名・関数名・定数)
+      // 識別子 (変数名)
       if (
         (ch >= "a" && ch <= "z") ||
         (ch >= "A" && ch <= "Z") ||
@@ -151,29 +105,15 @@
   }
 
   // Shunting-yard で中置 -> 逆ポーランド
-  // 関数もサポート
   function toRPN(tokens) {
     const output = [];
     const opStack = [];
     const prec = { "+": 1, "-": 1, "*": 2, "/": 2 };
     const isOp = (v) => v === "+" || v === "-" || v === "*" || v === "/";
 
-    for (let i = 0; i < tokens.length; i++) {
-      const tok = tokens[i];
-
-      if (tok.type === "number") {
+    tokens.forEach((tok) => {
+      if (tok.type === "number" || tok.type === "identifier") {
         output.push(tok);
-      } else if (tok.type === "identifier") {
-        const name = tok.value;
-
-        // 次のトークンが "(" なら「関数呼び出し」とみなす
-        const next = tokens[i + 1];
-        if (next && next.type === "operator" && next.value === "(" && FUNCTIONS[name]) {
-          opStack.push({ type: "function", value: name });
-        } else {
-          // 変数 or 定数として扱う
-          output.push(tok);
-        }
       } else if (tok.type === "operator") {
         const v = tok.value;
 
@@ -183,7 +123,7 @@
           let found = false;
           while (opStack.length > 0) {
             const top = opStack.pop();
-            if (top.type === "operator" && top.value === "(") {
+            if (top.value === "(") {
               found = true;
               break;
             }
@@ -191,13 +131,6 @@
           }
           if (!found) {
             throw new Error("括弧の対応が不正です");
-          }
-          // "(" の直前が関数だった場合、それも出力へ
-          if (opStack.length > 0) {
-            const top = opStack[opStack.length - 1];
-            if (top.type === "function") {
-              output.push(opStack.pop());
-            }
           }
         } else if (isOp(v)) {
           while (opStack.length > 0) {
@@ -216,16 +149,14 @@
         } else {
           throw new Error("未知の演算子です");
         }
-      } else if (tok.type === "function") {
-        opStack.push(tok);
       } else {
         throw new Error("未知のトークン種別です");
       }
-    }
+    });
 
     while (opStack.length > 0) {
       const top = opStack.pop();
-      if (top.type === "operator" && (top.value === "(" || top.value === ")")) {
+      if (top.value === "(" || top.value === ")") {
         throw new Error("括弧の対応が不正です(終端)");
       }
       output.push(top);
@@ -242,15 +173,6 @@
         stack.push(tok.value);
       } else if (tok.type === "identifier") {
         const name = tok.value;
-
-        // 定数
-        if (Object.prototype.hasOwnProperty.call(CONSTANTS, name)) {
-          const v = CONSTANTS[name];
-          stack.push(v);
-          return;
-        }
-
-        // 変数(field1, calc2, ...）
         if (!(name in env)) {
           throw new Error("未定義の変数: " + name);
         }
@@ -259,21 +181,6 @@
           throw new Error("変数が数値ではありません: " + name);
         }
         stack.push(v);
-      } else if (tok.type === "function") {
-        const name = tok.value;
-        const fn = FUNCTIONS[name];
-        if (!fn) {
-          throw new Error("未対応の関数: " + name);
-        }
-        if (stack.length < 1) {
-          throw new Error("関数 " + name + " の引数が不足しています");
-        }
-        const a = stack.pop();
-        const r = fn(a);
-        if (typeof r !== "number" || Number.isNaN(r)) {
-          throw new Error("関数 " + name + " の計算結果が不正です");
-        }
-        stack.push(r);
       } else if (tok.type === "operator") {
         const op = tok.value;
         if (stack.length < 2) {
@@ -318,71 +225,25 @@
     }
   }
 
-  function loadFromStorage() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return null;
-      const data = JSON.parse(raw);
-      return data;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function loadTemplatesFromStorage() {
-    try {
-      const raw = localStorage.getItem(TEMPLATE_KEY);
-      if (!raw) return [];
-      const data = JSON.parse(raw);
-      if (!Array.isArray(data)) return [];
-      return data;
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function saveTemplatesToStorage(templates) {
-    try {
-      localStorage.setItem(TEMPLATE_KEY, JSON.stringify(templates));
-    } catch (e) {
-      // 失敗してもアプリは継続
-    }
-  }
-
   // --- React アプリ本体 ---
   function CustomCalculator() {
-    // 入力欄・計算式
-    const [fields, setFields] = useState(() =>
-      INITIAL_FIELDS.map((f) => ({ ...f }))
-    );
-    const [formulas, setFormulas] = useState(() =>
-      INITIAL_FORMULAS.map((f) => ({ ...f }))
-    );
+    // 入力欄
+    const [fields, setFields] = useState([
+      { id: 1, name: "数値1", value: "" },
+      { id: 2, name: "数値2", value: "" },
+    ]);
+
+    // 計算式
+    const [formulas, setFormulas] = useState([
+      { id: 1, label: "合計", expression: "field1 + field2" },
+    ]);
+
     const [nextFieldId, setNextFieldId] = useState(3);
     const [nextFormulaId, setNextFormulaId] = useState(2);
 
-    // テンプレート関連
-    const [templates, setTemplates] = useState(() => loadTemplatesFromStorage());
-    const [selectedTemplateId, setSelectedTemplateId] = useState("");
-
-    // 初回マウント時に単発保存データがあれば読み込む
-    useEffect(() => {
-      const saved = loadFromStorage();
-      if (
-        saved &&
-        Array.isArray(saved.fields) &&
-        Array.isArray(saved.formulas)
-      ) {
-        setFields(saved.fields);
-        setFormulas(saved.formulas);
-        if (typeof saved.nextFieldId === "number") {
-          setNextFieldId(saved.nextFieldId);
-        }
-        if (typeof saved.nextFormulaId === "number") {
-          setNextFormulaId(saved.nextFormulaId);
-        }
-      }
-    }, []);
+    // JSON読み込み用
+    const [importError, setImportError] = useState("");
+    const fileInputRef = useRef(null);
 
     // 入力欄を追加
     function addField() {
@@ -467,7 +328,7 @@
       });
     }
 
-    // トークンを式に追加
+    // 変数ボタンを押した時に式にトークンを追加する
     function insertToken(formulaId, token) {
       setFormulas(function (prev) {
         return prev.map(function (f) {
@@ -518,226 +379,158 @@
       return displayResults;
     }
 
-    // 単発保存
-    function handleSave() {
-      const data = {
-        fields,
-        formulas,
-        nextFieldId,
-        nextFormulaId,
-      };
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-        alert("現在の入力内容を保存しました。");
-      } catch (e) {
-        alert("保存に失敗しました（容量などの問題の可能性があります）。");
-      }
-    }
-
-    // 単発読み込み
-    function handleLoad() {
-      const saved = loadFromStorage();
-      if (
-        !saved ||
-        !Array.isArray(saved.fields) ||
-        !Array.isArray(saved.formulas)
-      ) {
-        alert("保存されているデータが見つかりませんでした。");
-        return;
-      }
-      setFields(saved.fields);
-      setFormulas(saved.formulas);
-      if (typeof saved.nextFieldId === "number") {
-        setNextFieldId(saved.nextFieldId);
-      } else {
-        setNextFieldId(3);
-      }
-      if (typeof saved.nextFormulaId === "number") {
-        setNextFormulaId(saved.nextFormulaId);
-      } else {
-        setNextFormulaId(2);
-      }
-      alert("保存データを読み込みました。");
-    }
-
-    // 新規作成（リセット）
-    function handleReset() {
-      setFields(INITIAL_FIELDS.map((f) => ({ ...f })));
-      setFormulas(INITIAL_FORMULAS.map((f) => ({ ...f })));
-      setNextFieldId(3);
-      setNextFormulaId(2);
-      try {
-        localStorage.removeItem(STORAGE_KEY);
-      } catch (e) {}
-      alert("入力内容をリセットしました。");
-    }
-
-    // テンプレート保存
-    function handleSaveTemplate() {
-      const name = window.prompt("テンプレート名を入力してください（例: 電工_分電盤計算）");
-      if (!name) return;
-
-      const timestamp = Date.now();
-      const newTemplate = {
-        id: timestamp,
-        name,
-        fields,
-        formulas,
-        nextFieldId,
-        nextFormulaId,
-      };
-
-      // 同名テンプレートは上書き（削除してから追加）
-      const filtered = templates.filter((t) => t.name !== name);
-      const updated = filtered.concat(newTemplate);
-      setTemplates(updated);
-      saveTemplatesToStorage(updated);
-      setSelectedTemplateId(String(newTemplate.id));
-      alert("テンプレート「" + name + "」を保存しました。");
-    }
-
-    // テンプレート読み込み
-    function handleLoadTemplate() {
-      if (!selectedTemplateId) {
-        alert("読み込むテンプレートを選択してください。");
-        return;
-      }
-      const tid = Number(selectedTemplateId);
-      const tpl = templates.find((t) => t.id === tid);
-      if (!tpl) {
-        alert("テンプレートが見つかりませんでした。");
-        return;
-      }
-
-      setFields(tpl.fields || INITIAL_FIELDS.map((f) => ({ ...f })));
-      setFormulas(tpl.formulas || INITIAL_FORMULAS.map((f) => ({ ...f })));
-      setNextFieldId(typeof tpl.nextFieldId === "number" ? tpl.nextFieldId : 3);
-      setNextFormulaId(typeof tpl.nextFormulaId === "number" ? tpl.nextFormulaId : 2);
-
-      alert("テンプレート「" + tpl.name + "」を読み込みました。");
-    }
-
-    // テンプレート削除
-    function handleDeleteTemplate() {
-      if (!selectedTemplateId) {
-        alert("削除するテンプレートを選択してください。");
-        return;
-      }
-      const tid = Number(selectedTemplateId);
-      const tpl = templates.find((t) => t.id === tid);
-      if (!tpl) {
-        alert("テンプレートが見つかりませんでした。");
-        return;
-      }
-
-      const ok = window.confirm(
-        "テンプレート「" + tpl.name + "」を削除しますか？（元に戻せません）"
-      );
-      if (!ok) return;
-
-      const updated = templates.filter((t) => t.id !== tid);
-      setTemplates(updated);
-      saveTemplatesToStorage(updated);
-      setSelectedTemplateId("");
-      alert("テンプレートを削除しました。");
-    }
-
     // 上から順に全計算式を評価
     const formulaResults = evaluateAll(formulas, fields);
 
+    // --- JSON エクスポート ---
+    function handleExportJSON() {
+      setImportError("");
+      const data = {
+        version: 1,
+        fields,
+        formulas,
+        nextFieldId,
+        nextFormulaId,
+      };
+      const json = JSON.stringify(data, null, 2);
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "custom_calculator_config.json";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    // --- JSON インポート ---
+    function handleClickImport() {
+      setImportError("");
+      if (fileInputRef.current) {
+        fileInputRef.current.value = ""; // 同じファイル再選択できるように
+        fileInputRef.current.click();
+      }
+    }
+
+    function handleImportChange(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const text = reader.result;
+          const obj = JSON.parse(text);
+
+          if (!obj || !Array.isArray(obj.fields) || !Array.isArray(obj.formulas)) {
+            throw new Error("fields と formulas を含むJSONではありません。");
+          }
+
+          // fields の整形
+          const loadedFields = obj.fields.map((f, idx) => {
+            const id = typeof f.id === "number" ? f.id : idx + 1;
+            return {
+              id,
+              name: typeof f.name === "string" ? f.name : "項目" + id,
+              // value は文字列として扱う
+              value:
+                f.value === undefined || f.value === null
+                  ? ""
+                  : String(f.value),
+            };
+          });
+
+          // formulas の整形
+          const loadedFormulas = obj.formulas.map((f, idx) => {
+            const id = typeof f.id === "number" ? f.id : idx + 1;
+            return {
+              id,
+              label: typeof f.label === "string" ? f.label : "計算" + id,
+              expression:
+                typeof f.expression === "string" ? f.expression : "",
+            };
+          });
+
+          // 次ID計算（ファイルに入っていればそれを使い、なければ最大+1）
+          const maxFieldId =
+            loadedFields.reduce((m, f) => Math.max(m, f.id), 0) || 0;
+          const maxFormulaId =
+            loadedFormulas.reduce((m, f) => Math.max(m, f.id), 0) || 0;
+
+          const newNextFieldId =
+            typeof obj.nextFieldId === "number"
+              ? Math.max(obj.nextFieldId, maxFieldId + 1)
+              : maxFieldId + 1;
+
+          const newNextFormulaId =
+            typeof obj.nextFormulaId === "number"
+              ? Math.max(obj.nextFormulaId, maxFormulaId + 1)
+              : maxFormulaId + 1;
+
+          setFields(loadedFields);
+          setFormulas(loadedFormulas);
+          setNextFieldId(newNextFieldId);
+          setNextFormulaId(newNextFormulaId);
+          setImportError("");
+        } catch (e) {
+          console.error(e);
+          setImportError("JSONの読み込みに失敗しました: " + (e.message || "エラー"));
+        }
+      };
+      reader.onerror = () => {
+        setImportError("ファイルの読み込みに失敗しました。");
+      };
+      reader.readAsText(file, "utf-8");
+    }
+
     return (
       <div className="max-w-3xl mx-auto mt-6 bg-white rounded-xl shadow p-6 space-y-6">
-        {/* ヘッダー + 保存/読み込みボタン */}
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <h1 className="text-2xl font-bold mb-1">カスタム計算機</h1>
-              <p className="text-sm text-slate-600">
-                下の「入力欄」の値を使って、「計算式」で自由な計算を作れます。<br />
-                各計算式の結果は{" "}
-                <code className="bg-slate-100 px-1">calc1</code>,{" "}
-                <code className="bg-slate-100 px-1">calc2</code> のように参照できます（上から順に計算）。<br />
-                関数は{" "}
-                <code className="bg-slate-100 px-1">sqrt, sin, cos, tan, log, ln</code>{" "}
-                を利用可能です（角度はラジアン）。<br />
-                ※ eval は使わず、内部で専用パーサーで計算しています。
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                onClick={handleSave}
-                className="px-3 py-1 rounded bg-sky-600 text-white text-xs sm:text-sm hover:bg-sky-700"
-              >
-                保存（このブラウザ）
-              </button>
-              <button
-                onClick={handleLoad}
-                className="px-3 py-1 rounded bg-emerald-600 text-white text-xs sm:text-sm hover:bg-emerald-700"
-              >
-                読み込み
-              </button>
-              <button
-                onClick={handleReset}
-                className="px-3 py-1 rounded bg-slate-500 text-white text-xs sm:text-sm hover:bg-slate-600"
-              >
-                新規作成
-              </button>
-            </div>
+        {/* ヘッダー + JSON入出力 */}
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h1 className="text-2xl font-bold mb-2">カスタム計算機</h1>
+            <p className="text-sm text-slate-600">
+              下の「入力欄」の値を使って、「計算式」で自由な計算を作れます。<br />
+              各計算式の結果は{" "}
+              <code className="bg-slate-100 px-1">calc1</code>,{" "}
+              <code className="bg-slate-100 px-1">calc2</code> のように参照できます（上から順に計算）。<br />
+              ※ eval は使わず、内部で専用パーサーで計算しています。
+            </p>
           </div>
 
-          {/* テンプレート操作エリア */}
-          <div className="border border-slate-200 rounded-lg p-3 bg-slate-50 space-y-2">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div className="text-sm font-semibold text-slate-700">
-                テンプレート（計算パターン）管理
+          <div className="flex flex-col items-stretch gap-2 sm:items-end">
+            <button
+              onClick={handleExportJSON}
+              className="px-3 py-1 rounded bg-sky-600 text-white text-xs sm:text-sm hover:bg-sky-700"
+            >
+              設定を書き出し（JSON）
+            </button>
+            <button
+              onClick={handleClickImport}
+              className="px-3 py-1 rounded bg-amber-600 text-white text-xs sm:text-sm hover:bg-amber-700"
+            >
+              設定を読み込む（JSON）
+            </button>
+            {importError && (
+              <div className="mt-1 text-[11px] text-red-600 max-w-xs text-right">
+                {importError}
               </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  onClick={handleSaveTemplate}
-                  className="px-3 py-1 rounded bg-violet-600 text-white text-xs sm:text-sm hover:bg-violet-700"
-                >
-                  現在の設定をテンプレート保存
-                </button>
-              </div>
-            </div>
-            <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
-              <select
-                className="flex-1 border rounded px-2 py-1 text-xs sm:text-sm bg-white"
-                value={selectedTemplateId}
-                onChange={(e) => setSelectedTemplateId(e.target.value)}
-              >
-                <option value="">テンプレートを選択...</option>
-                {templates.map((tpl) => (
-                  <option key={tpl.id} value={tpl.id}>
-                    {tpl.name}
-                  </option>
-                ))}
-              </select>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  onClick={handleLoadTemplate}
-                  className="px-3 py-1 rounded bg-emerald-600 text-white text-xs sm:text-sm hover:bg-emerald-700"
-                >
-                  テンプレート読み込み
-                </button>
-                <button
-                  onClick={handleDeleteTemplate}
-                  className="px-3 py-1 rounded bg-rose-600 text-white text-xs sm:text-sm hover:bg-rose-700"
-                >
-                  テンプレート削除
-                </button>
-              </div>
-            </div>
-            <p className="text-[11px] text-slate-500">
-              テンプレートはこのブラウザ内に複数保存されます。<br className="sm:hidden" />
-              例：「電工_幹線計算」「太陽光_パネル枚数」「統計_誤差計算」など。
-            </p>
+            )}
+            {/* hidden file input */}
+            <input
+              type="file"
+              accept="application/json"
+              ref={fileInputRef}
+              className="hidden"
+              onChange={handleImportChange}
+            />
           </div>
         </div>
 
         {/* 入力欄セクション */}
         <section className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between">
             <h2 className="font-semibold text-lg">入力欄</h2>
             <button
               onClick={addField}
@@ -751,7 +544,7 @@
             return (
               <div
                 key={field.id}
-                className="flex flex-col sm:flex-row sm:items-center gap-2 bg-slate-50 rounded p-3"
+                className="flex items-center gap-2 bg-slate-50 rounded p-3"
               >
                 <input
                   type="text"
@@ -759,29 +552,27 @@
                   onChange={function (e) {
                     updateFieldName(field.id, e.target.value);
                   }}
-                  className="w-full sm:w-1/3 border rounded px-2 py-1 text-sm"
+                  className="w-1/3 min-w-[90px] border rounded px-2 py-1 text-sm"
                   placeholder="欄の名前（例: 売上, 原価）"
                 />
-                <div className="flex items-center gap-2 w-full">
-                  <span className="text-slate-500">=</span>
-                  <input
-                    type="number"
-                    value={field.value}
-                    onChange={function (e) {
-                      updateFieldValue(field.id, e.target.value);
-                    }}
-                    className="flex-1 border rounded px-2 py-1 text-sm"
-                    placeholder="数値"
-                  />
-                  <span className="text-xs font-mono text-slate-500 bg-slate-200 rounded px-2 py-1 whitespace-nowrap">
-                    {"field" + field.id}
-                  </span>
-                </div>
+                <span className="text-slate-500">=</span>
+                <input
+                  type="number"
+                  value={field.value}
+                  onChange={function (e) {
+                    updateFieldValue(field.id, e.target.value);
+                  }}
+                  className="flex-1 min-w-[0] border rounded px-2 py-1 text-sm"
+                  placeholder="数値"
+                />
+                <span className="text-xs font-mono text-slate-500 bg-slate-200 rounded px-2 py-1">
+                  {"field" + field.id}
+                </span>
                 <button
                   onClick={function () {
                     removeField(field.id);
                   }}
-                  className="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded self-end sm:self-auto"
+                  className="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded whitespace-nowrap"
                 >
                   削除
                 </button>
@@ -792,7 +583,7 @@
 
         {/* 計算式セクション */}
         <section className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between">
             <h2 className="font-semibold text-lg">計算式</h2>
             <button
               onClick={addFormula}
@@ -806,8 +597,8 @@
             const resultText = formulaResults[index];
 
             return (
-              <div key={formula.id} className="bg-emerald-50 rounded p-3 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <div key={formula.id} className="bg-emerald-50 rounded p-3 space-y-2">
+                <div className="flex items-center gap-2">
                   <input
                     type="text"
                     value={formula.label}
@@ -821,86 +612,50 @@
                     onClick={function () {
                       removeFormula(formula.id);
                     }}
-                    className="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded self-end sm:self-auto"
+                    className="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded whitespace-nowrap"
                   >
                     削除
                   </button>
                 </div>
 
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <div className="flex items-center gap-2">
                   <input
                     type="text"
                     value={formula.expression}
                     onChange={function (e) {
                       updateFormula(formula.id, "expression", e.target.value);
                     }}
-                    className="w-full border rounded px-2 py-1 text-xs font-mono"
-                    placeholder="例: sqrt(field1) + log(field2) や sin(field1) * cos(pi/4)"
+                    className="flex-1 border rounded px-2 py-1 text-xs font-mono"
+                    placeholder="例: field1 - field2 * 0.8 や calc1 * 1.1"
                   />
-                  <div className="flex items-center gap-2 sm:w-40">
-                    <span className="text-slate-500">=</span>
-                    <div className="flex-1 text-right font-bold text-emerald-700">
-                      {resultText}
-                    </div>
+                  <span className="text-slate-500">=</span>
+                  <div className="w-32 text-right font-bold text-emerald-700">
+                    {resultText}
                   </div>
                 </div>
 
-                {/* 演算子・関数・定数ボタンパネル */}
-                <div className="space-y-1 text-[11px]">
-                  <div className="flex flex-wrap gap-2">
-                    {OP_TOKENS.map(function (op) {
-                      return (
-                        <button
-                          key={"op-" + formula.id + "-" + op.token}
-                          type="button"
-                          onClick={function () {
-                            insertToken(formula.id, op.token);
-                          }}
-                          className="px-2 py-1 rounded-full border border-slate-300 bg-white hover:bg-slate-100"
-                          title={"この式に " + op.token + " を挿入"}
-                        >
-                          {op.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {FUNC_TOKENS.map(function (fn) {
-                      return (
-                        <button
-                          key={"fn-" + formula.id + "-" + fn.token}
-                          type="button"
-                          onClick={function () {
-                            insertToken(formula.id, fn.token);
-                          }}
-                          className="px-2 py-1 rounded-full border border-indigo-300 bg-white hover:bg-indigo-50"
-                          title={"この式に " + fn.token + " を挿入"}
-                        >
-                          {fn.label}
-                        </button>
-                      );
-                    })}
-                    {CONST_TOKENS.map(function (c) {
-                      return (
-                        <button
-                          key={"const-" + formula.id + "-" + c.token}
-                          type="button"
-                          onClick={function () {
-                            insertToken(formula.id, c.token);
-                          }}
-                          className="px-2 py-1 rounded-full border border-purple-300 bg-white hover:bg-purple-50"
-                          title={"この式に " + c.token + " を挿入"}
-                        >
-                          {c.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                {/* 演算子・記号ボタンパネル */}
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {OP_TOKENS.map(function (op) {
+                    return (
+                      <button
+                        key={"op-" + formula.id + "-" + op.token}
+                        type="button"
+                        onClick={function () {
+                          insertToken(formula.id, op.token);
+                        }}
+                        className="px-2 py-1 text-[11px] rounded-full border border-slate-300 bg-white hover:bg-slate-100"
+                        title={"この式に " + op.token + " を挿入"}
+                      >
+                        {op.label}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {/* この式で使える変数一覧 */}
                 <div className="mt-1 text-[10px] text-slate-600 space-y-1">
-                  <div className="font-semibold">この式で使える変数・定数:</div>
+                  <div className="font-semibold">この式で使える変数:</div>
                   {/* 入力欄 */}
                   {fields.map(function (f) {
                     const label =
@@ -930,12 +685,6 @@
                       })}
                     </div>
                   )}
-
-                  <div className="mt-1">
-                    <div className="font-semibold">定数:</div>
-                    <div>pi = {Math.PI}</div>
-                    <div>e = {Math.E}</div>
-                  </div>
                 </div>
 
                 {/* 変数ボタン：field + 前のcalc */}
@@ -999,25 +748,13 @@
               （上の行から順に計算します）
             </li>
             <li>
-              利用できる関数（ラジアン）:
-              <code className="bg-slate-100 px-1 ml-1">
-                sqrt, sin, cos, tan, log, ln
-              </code>
+              変数ボタンを押すと、その変数（field や calc）が式の末尾に自動で挿入されます。
             </li>
             <li>
-              利用できる定数:
-              <code className="bg-slate-100 px-1 ml-1">
-                pi, e
-              </code>
+              使える演算子: <code>+ - * / ( )</code>（現時点）
             </li>
             <li>
-              変数・関数・定数ボタンを押すと、そのトークンが式の末尾に自動で挿入されます。
-            </li>
-            <li>
-              使える演算子: <code>+ - * / ( )</code>
-            </li>
-            <li>
-              テンプレートはこのブラウザに複数保存できます（現場ごと・用途ごとに使い分け可能）。
+              右上の「設定を書き出し／読み込む」で、計算パターンを JSON ファイルとして保存・共有できます。
             </li>
           </ul>
         </section>
