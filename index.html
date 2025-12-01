@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <title>カスタム計算機（シンプル版）</title>
+  <title>カスタム計算機（関数付き）</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <!-- 見た目用（無くても動く） -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -19,9 +19,9 @@
   <script type="text/babel" data-presets="env,react">
   const { useState, useEffect } = React;
 
-  const STORAGE_KEY = "customCalculator_v1";
+  const STORAGE_KEY = "customCalculator_v2";
 
-  // 演算子・記号ボタンの定義
+  // 演算子・記号ボタン
   const OP_TOKENS = [
     { label: "+", token: "+" },
     { label: "-", token: "-" },
@@ -29,6 +29,22 @@
     { label: "/", token: "/" },
     { label: "(", token: "(" },
     { label: ")", token: ")" },
+  ];
+
+  // 関数ボタン（すべてラジアン）
+  const FUNC_TOKENS = [
+    { label: "sqrt( )", token: "sqrt(" },
+    { label: "sin( )",  token: "sin(" },
+    { label: "cos( )",  token: "cos(" },
+    { label: "tan( )",  token: "tan(" },
+    { label: "log( )",  token: "log(" }, // 常用対数 log10
+    { label: "ln( )",   token: "ln(" },  // 自然対数
+  ];
+
+  // 定数ボタン
+  const CONST_TOKENS = [
+    { label: "π", token: "pi" },
+    { label: "e", token: "e"  },
   ];
 
   // 初期データ
@@ -41,8 +57,25 @@
     { id: 1, label: "合計", expression: "field1 + field2" },
   ];
 
+  // 関数実装（ラジアン前提）
+  const FUNCTIONS = {
+    sqrt: (x) => Math.sqrt(x),
+    sin:  (x) => Math.sin(x),       // rad
+    cos:  (x) => Math.cos(x),       // rad
+    tan:  (x) => Math.tan(x),       // rad
+    log:  (x) => Math.log10(x),     // 常用対数 log10
+    ln:   (x) => Math.log(x),       // 自然対数
+  };
+
+  // 定数
+  const CONSTANTS = {
+    pi: Math.PI,
+    e:  Math.E,
+  };
+
   // --- 安全な式評価エンジン ---
-  // サポート: 数値, 変数名(field1, calc2 など), + - * /, 括弧 ()
+  // サポート: 数値, 変数名(field1, calc2 など), 定数(pi,e),
+  //            単項関数 sqrt/sin/cos/tan/log/ln, + - * /, 括弧 ()
   function tokenize(expr) {
     const tokens = [];
     let i = 0;
@@ -77,7 +110,7 @@
         continue;
       }
 
-      // 識別子 (変数名)
+      // 識別子 (変数名・関数名・定数)
       if (
         (ch >= "a" && ch <= "z") ||
         (ch >= "A" && ch <= "Z") ||
@@ -117,15 +150,29 @@
   }
 
   // Shunting-yard で中置 -> 逆ポーランド
+  // 関数もサポート
   function toRPN(tokens) {
     const output = [];
     const opStack = [];
     const prec = { "+": 1, "-": 1, "*": 2, "/": 2 };
     const isOp = (v) => v === "+" || v === "-" || v === "*" || v === "/";
 
-    tokens.forEach((tok) => {
-      if (tok.type === "number" || tok.type === "identifier") {
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+
+      if (tok.type === "number") {
         output.push(tok);
+      } else if (tok.type === "identifier") {
+        const name = tok.value;
+
+        // 次のトークンが "(" なら「関数呼び出し」とみなす
+        const next = tokens[i + 1];
+        if (next && next.type === "operator" && next.value === "(" && FUNCTIONS[name]) {
+          opStack.push({ type: "function", value: name });
+        } else {
+          // 変数 or 定数として扱う
+          output.push(tok);
+        }
       } else if (tok.type === "operator") {
         const v = tok.value;
 
@@ -135,7 +182,7 @@
           let found = false;
           while (opStack.length > 0) {
             const top = opStack.pop();
-            if (top.value === "(") {
+            if (top.type === "operator" && top.value === "(") {
               found = true;
               break;
             }
@@ -143,6 +190,13 @@
           }
           if (!found) {
             throw new Error("括弧の対応が不正です");
+          }
+          // "(" の直前が関数だった場合、それも出力へ
+          if (opStack.length > 0) {
+            const top = opStack[opStack.length - 1];
+            if (top.type === "function") {
+              output.push(opStack.pop());
+            }
           }
         } else if (isOp(v)) {
           while (opStack.length > 0) {
@@ -161,14 +215,17 @@
         } else {
           throw new Error("未知の演算子です");
         }
+      } else if (tok.type === "function") {
+        // 今回の実装だとここには来ない想定（identifier→function変換済み）
+        opStack.push(tok);
       } else {
         throw new Error("未知のトークン種別です");
       }
-    });
+    }
 
     while (opStack.length > 0) {
       const top = opStack.pop();
-      if (top.value === "(" || top.value === ")") {
+      if (top.type === "operator" && (top.value === "(" || top.value === ")")) {
         throw new Error("括弧の対応が不正です(終端)");
       }
       output.push(top);
@@ -185,6 +242,15 @@
         stack.push(tok.value);
       } else if (tok.type === "identifier") {
         const name = tok.value;
+
+        // 定数
+        if (Object.prototype.hasOwnProperty.call(CONSTANTS, name)) {
+          const v = CONSTANTS[name];
+          stack.push(v);
+          return;
+        }
+
+        // 変数(field1, calc2, ...）
         if (!(name in env)) {
           throw new Error("未定義の変数: " + name);
         }
@@ -193,6 +259,21 @@
           throw new Error("変数が数値ではありません: " + name);
         }
         stack.push(v);
+      } else if (tok.type === "function") {
+        const name = tok.value;
+        const fn = FUNCTIONS[name];
+        if (!fn) {
+          throw new Error("未対応の関数: " + name);
+        }
+        if (stack.length < 1) {
+          throw new Error("関数 " + name + " の引数が不足しています");
+        }
+        const a = stack.pop();
+        const r = fn(a);
+        if (typeof r !== "number" || Number.isNaN(r)) {
+          throw new Error("関数 " + name + " の計算結果が不正です");
+        }
+        stack.push(r);
       } else if (tok.type === "operator") {
         const op = tok.value;
         if (stack.length < 2) {
@@ -365,7 +446,7 @@
       });
     }
 
-    // 変数ボタンを押した時に式にトークンを追加する
+    // 変数や記号ボタンを押した時に式にトークンを追加する
     function insertToken(formulaId, token) {
       setFormulas(function (prev) {
         return prev.map(function (f) {
@@ -484,6 +565,9 @@
               各計算式の結果は{" "}
               <code className="bg-slate-100 px-1">calc1</code>,{" "}
               <code className="bg-slate-100 px-1">calc2</code> のように参照できます（上から順に計算）。<br />
+              関数は{" "}
+              <code className="bg-slate-100 px-1">sqrt, sin, cos, tan, log, ln</code>{" "}
+              を利用可能です（角度はラジアン）。<br />
               ※ eval は使わず、内部で専用パーサーで計算しています。
             </p>
           </div>
@@ -580,7 +664,7 @@
             const resultText = formulaResults[index];
 
             return (
-              <div key={formula.id} className="bg-emerald-50 rounded p-3 space-y-2">
+              <div key={formula.id} className="bg-emerald-50 rounded p-3 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                   <input
                     type="text"
@@ -609,7 +693,7 @@
                       updateFormula(formula.id, "expression", e.target.value);
                     }}
                     className="w-full border rounded px-2 py-1 text-xs font-mono"
-                    placeholder="例: field1 - field2 * 0.8 や calc1 * 1.1"
+                    placeholder="例: sqrt(field1) + log(field2) や sin(field1) * cos(pi/4)"
                   />
                   <div className="flex items-center gap-2 sm:w-40">
                     <span className="text-slate-500">=</span>
@@ -619,28 +703,62 @@
                   </div>
                 </div>
 
-                {/* 演算子・記号ボタンパネル */}
-                <div className="mt-1 flex flex-wrap gap-2">
-                  {OP_TOKENS.map(function (op) {
-                    return (
-                      <button
-                        key={"op-" + formula.id + "-" + op.token}
-                        type="button"
-                        onClick={function () {
-                          insertToken(formula.id, op.token);
-                        }}
-                        className="px-2 py-1 text-[11px] rounded-full border border-slate-300 bg-white hover:bg-slate-100"
-                        title={"この式に " + op.token + " を挿入"}
-                      >
-                        {op.label}
-                      </button>
-                    );
-                  })}
+                {/* 演算子・関数・定数ボタンパネル */}
+                <div className="space-y-1 text-[11px]">
+                  <div className="flex flex-wrap gap-2">
+                    {OP_TOKENS.map(function (op) {
+                      return (
+                        <button
+                          key={"op-" + formula.id + "-" + op.token}
+                          type="button"
+                          onClick={function () {
+                            insertToken(formula.id, op.token);
+                          }}
+                          className="px-2 py-1 rounded-full border border-slate-300 bg-white hover:bg-slate-100"
+                          title={"この式に " + op.token + " を挿入"}
+                        >
+                          {op.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {FUNC_TOKENS.map(function (fn) {
+                      return (
+                        <button
+                          key={"fn-" + formula.id + "-" + fn.token}
+                          type="button"
+                          onClick={function () {
+                            insertToken(formula.id, fn.token);
+                          }}
+                          className="px-2 py-1 rounded-full border border-indigo-300 bg-white hover:bg-indigo-50"
+                          title={"この式に " + fn.token + " を挿入"}
+                        >
+                          {fn.label}
+                        </button>
+                      );
+                    })}
+                    {CONST_TOKENS.map(function (c) {
+                      return (
+                        <button
+                          key={"const-" + formula.id + "-" + c.token}
+                          type="button"
+                          onClick={function () {
+                            insertToken(formula.id, c.token);
+                          }}
+                          className="px-2 py-1 rounded-full border border-purple-300 bg-white hover:bg-purple-50"
+                          title={"この式に " + c.token + " を挿入"}
+                        >
+                          {c.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* この式で使える変数一覧 */}
                 <div className="mt-1 text-[10px] text-slate-600 space-y-1">
-                  <div className="font-semibold">この式で使える変数:</div>
+                  <div className="font-semibold">この式で使える変数・定数:</div>
                   {/* 入力欄 */}
                   {fields.map(function (f) {
                     const label =
@@ -670,6 +788,12 @@
                       })}
                     </div>
                   )}
+
+                  <div className="mt-1">
+                    <div className="font-semibold">定数:</div>
+                    <div>pi = {Math.PI}</div>
+                    <div>e = {Math.E}</div>
+                  </div>
                 </div>
 
                 {/* 変数ボタン：field + 前のcalc */}
@@ -733,10 +857,22 @@
               （上の行から順に計算します）
             </li>
             <li>
-              変数ボタンを押すと、その変数（field や calc）が式の末尾に自動で挿入されます。
+              利用できる関数（ラジアン）:
+              <code className="bg-slate-100 px-1 ml-1">
+                sqrt, sin, cos, tan, log, ln
+              </code>
             </li>
             <li>
-              使える演算子: <code>+ - * / ( )</code>（現時点）
+              利用できる定数:
+              <code className="bg-slate-100 px-1 ml-1">
+                pi, e
+              </code>
+            </li>
+            <li>
+              変数・関数・定数ボタンを押すと、そのトークンが式の末尾に自動で挿入されます。
+            </li>
+            <li>
+              使える演算子: <code>+ - * / ( )</code>
             </li>
             <li>
               ブラウザごとに設定が保存されます（別の端末・ブラウザとは共有されません）。
