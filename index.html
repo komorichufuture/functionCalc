@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <title>カスタム計算機（シンプル版）</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- 見た目用（無くても動く） -->
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="min-h-screen bg-slate-100">
+  <div id="root" class="p-4"></div>
+
+  <!-- React / ReactDOM / Babel -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- JSX を Babel で変換する設定 -->
+  <script type="text/babel" data-presets="env,react">
+  const { useState } = React;
+  // 演算子・記号ボタンの定義
+  const OP_TOKENS = [
+    { label: "+", token: "+" },
+    { label: "-", token: "-" },
+    { label: "*", token: "*" },
+    { label: "/", token: "/" },
+    { label: "(", token: "(" },
+    { label: ")", token: ")" },
+  ];
+
+  // --- 安全な式評価エンジン ---
+  // サポート: 数値, 変数名(field1, calc2 など), + - * /, 括弧 ()
+  function tokenize(expr) {
+    const tokens = [];
+    let i = 0;
+    const len = expr.length;
+
+    while (i < len) {
+      const ch = expr[i];
+
+      if (ch === " " || ch === "\t") {
+        i++;
+        continue;
+      }
+
+      // 数値
+      if ((ch >= "0" && ch <= "9") || ch === ".") {
+        let numStr = ch;
+        i++;
+        while (i < len) {
+          const c = expr[i];
+          if ((c >= "0" && c <= "9") || c === ".") {
+            numStr += c;
+            i++;
+          } else {
+            break;
+          }
+        }
+        const num = parseFloat(numStr);
+        if (Number.isNaN(num)) {
+          throw new Error("数値のパースに失敗しました");
+        }
+        tokens.push({ type: "number", value: num });
+        continue;
+      }
+
+      // 識別子 (変数名)
+      if (
+        (ch >= "a" && ch <= "z") ||
+        (ch >= "A" && ch <= "Z") ||
+        ch === "_"
+      ) {
+        let idStr = ch;
+        i++;
+        while (i < len) {
+          const c = expr[i];
+          if (
+            (c >= "a" && c <= "z") ||
+            (c >= "A" && c <= "Z") ||
+            (c >= "0" && c <= "9") ||
+            c === "_"
+          ) {
+            idStr += c;
+            i++;
+          } else {
+            break;
+          }
+        }
+        tokens.push({ type: "identifier", value: idStr });
+        continue;
+      }
+
+      // 演算子・括弧
+      if (ch === "+" || ch === "-" || ch === "*" || ch === "/" || ch === "(" || ch === ")") {
+        tokens.push({ type: "operator", value: ch });
+        i++;
+        continue;
+      }
+
+      throw new Error("無効な文字が含まれています: " + ch);
+    }
+
+    return tokens;
+  }
+
+  // Shunting-yard で中置 -> 逆ポーランド
+  function toRPN(tokens) {
+    const output = [];
+    const opStack = [];
+    const prec = { "+": 1, "-": 1, "*": 2, "/": 2 };
+    const isOp = (v) => v === "+" || v === "-" || v === "*" || v === "/";
+
+    tokens.forEach((tok) => {
+      if (tok.type === "number" || tok.type === "identifier") {
+        output.push(tok);
+      } else if (tok.type === "operator") {
+        const v = tok.value;
+
+        if (v === "(") {
+          opStack.push(tok);
+        } else if (v === ")") {
+          let found = false;
+          while (opStack.length > 0) {
+            const top = opStack.pop();
+            if (top.value === "(") {
+              found = true;
+              break;
+            }
+            output.push(top);
+          }
+          if (!found) {
+            throw new Error("括弧の対応が不正です");
+          }
+        } else if (isOp(v)) {
+          while (opStack.length > 0) {
+            const top = opStack[opStack.length - 1];
+            if (
+              top.type === "operator" &&
+              isOp(top.value) &&
+              prec[top.value] >= prec[v]
+            ) {
+              output.push(opStack.pop());
+            } else {
+              break;
+            }
+          }
+          opStack.push(tok);
+        } else {
+          throw new Error("未知の演算子です");
+        }
+      } else {
+        throw new Error("未知のトークン種別です");
+      }
+    });
+
+    while (opStack.length > 0) {
+      const top = opStack.pop();
+      if (top.value === "(" || top.value === ")") {
+        throw new Error("括弧の対応が不正です(終端)");
+      }
+      output.push(top);
+    }
+
+    return output;
+  }
+
+  function evalRPN(rpn, env) {
+    const stack = [];
+
+    rpn.forEach((tok) => {
+      if (tok.type === "number") {
+        stack.push(tok.value);
+      } else if (tok.type === "identifier") {
+        const name = tok.value;
+        if (!(name in env)) {
+          throw new Error("未定義の変数: " + name);
+        }
+        const v = env[name];
+        if (typeof v !== "number" || Number.isNaN(v)) {
+          throw new Error("変数が数値ではありません: " + name);
+        }
+        stack.push(v);
+      } else if (tok.type === "operator") {
+        const op = tok.value;
+        if (stack.length < 2) {
+          throw new Error("オペランド不足");
+        }
+        const b = stack.pop();
+        const a = stack.pop();
+        let r;
+        if (op === "+") r = a + b;
+        else if (op === "-") r = a - b;
+        else if (op === "*") r = a * b;
+        else if (op === "/") {
+          if (b === 0) throw new Error("0除算");
+          r = a / b;
+        } else {
+          throw new Error("未知の演算子(評価中)");
+        }
+        stack.push(r);
+      } else {
+        throw new Error("未知のトークン(評価中)");
+      }
+    });
+
+    if (stack.length !== 1) {
+      throw new Error("式が不正です(スタック残り=" + stack.length + ")");
+    }
+
+    return stack[0];
+  }
+
+  function safeEvaluateExpression(expr, env) {
+    const trimmed = (expr || "").trim();
+    if (trimmed === "") return { ok: true, value: null }; // 空欄は空表示
+
+    try {
+      const tokens = tokenize(trimmed);
+      const rpn = toRPN(tokens);
+      const value = evalRPN(rpn, env);
+      return { ok: true, value };
+    } catch (e) {
+      // console.warn(e);
+      return { ok: false, error: e.message || "エラー" };
+    }
+  }
+
+  // --- React アプリ本体 ---
+  function CustomCalculator() {
+    // 入力欄
+    const [fields, setFields] = useState([
+      { id: 1, name: "数値1", value: "" },
+      { id: 2, name: "数値2", value: "" },
+    ]);
+
+    // 計算式
+    const [formulas, setFormulas] = useState([
+      { id: 1, label: "合計", expression: "field1 + field2" },
+    ]);
+
+    const [nextFieldId, setNextFieldId] = useState(3);
+    const [nextFormulaId, setNextFormulaId] = useState(2);
+
+    // 入力欄を追加
+    function addField() {
+      setFields(function (prev) {
+        const newField = {
+          id: nextFieldId,
+          name: "数値" + nextFieldId,
+          value: "",
+        };
+        return prev.concat(newField);
+      });
+      setNextFieldId((prev) => prev + 1);
+    }
+
+    // 入力欄削除
+    function removeField(id) {
+      setFields(function (prev) {
+        if (prev.length <= 1) return prev;
+        return prev.filter(function (f) {
+          return f.id !== id;
+        });
+      });
+    }
+
+    // 名前更新
+    function updateFieldName(id, newName) {
+      setFields(function (prev) {
+        return prev.map(function (f) {
+          if (f.id === id) {
+            return { ...f, name: newName };
+          }
+          return f;
+        });
+      });
+    }
+
+    // 値更新
+    function updateFieldValue(id, newValue) {
+      setFields(function (prev) {
+        return prev.map(function (f) {
+          if (f.id === id) {
+            return { ...f, value: newValue };
+          }
+          return f;
+        });
+      });
+    }
+
+    // 計算式追加
+    function addFormula() {
+      setFormulas(function (prev) {
+        const newFormula = {
+          id: nextFormulaId,
+          label: "計算" + nextFormulaId,
+          expression: "field1",
+        };
+        return prev.concat(newFormula);
+      });
+      setNextFormulaId((prev) => prev + 1);
+    }
+
+    // 計算式削除
+    function removeFormula(id) {
+      setFormulas(function (prev) {
+        return prev.filter(function (f) {
+          return f.id !== id;
+        });
+      });
+    }
+
+    // 計算式更新
+    function updateFormula(id, key, value) {
+      setFormulas(function (prev) {
+        return prev.map(function (f) {
+          if (f.id === id) {
+            const copy = { ...f };
+            copy[key] = value;
+            return copy;
+          }
+          return f;
+        });
+      });
+    }
+
+    // 変数ボタンを押した時に式にトークンを追加する
+    function insertToken(formulaId, token) {
+      setFormulas(function (prev) {
+        return prev.map(function (f) {
+          if (f.id === formulaId) {
+            const base = f.expression || "";
+            const spaced = base.length === 0 ? token : base + " " + token;
+            return { ...f, expression: spaced };
+          }
+          return f;
+        });
+      });
+    }
+
+    // すべての計算式を「上から順に」評価する（eval なし）
+    function evaluateAll(formulas, fields) {
+      const displayResults = [];
+      const envBase = {};
+
+      // fieldX を環境に詰める
+      fields.forEach((field) => {
+        const name = "field" + field.id;
+        let v = parseFloat(field.value);
+        if (Number.isNaN(v)) v = 0;
+        envBase[name] = v;
+      });
+
+      const calcValues = {}; // { calc1: 数値, ... }
+
+      formulas.forEach((formula) => {
+        const env = { ...envBase, ...calcValues };
+        const res = safeEvaluateExpression(formula.expression, env);
+
+        if (!res.ok) {
+          displayResults.push("エラー");
+          calcValues["calc" + formula.id] = 0;
+        } else {
+          if (res.value === null) {
+            displayResults.push("");
+            calcValues["calc" + formula.id] = 0;
+          } else {
+            const num = res.value;
+            displayResults.push(num.toFixed(2));
+            calcValues["calc" + formula.id] = num;
+          }
+        }
+      });
+
+      return displayResults;
+    }
+
+    // 上から順に全計算式を評価
+    const formulaResults = evaluateAll(formulas, fields);
+
+    return (
+      <div className="max-w-3xl mx-auto mt-6 bg-white rounded-xl shadow p-6 space-y-6">
+        <h1 className="text-2xl font-bold mb-2">カスタム計算機</h1>
+        <p className="text-sm text-slate-600">
+          下の「入力欄」の値を使って、「計算式」で自由な計算を作れます。<br />
+          各計算式の結果は{" "}
+          <code className="bg-slate-100 px-1">calc1</code>,{" "}
+          <code className="bg-slate-100 px-1">calc2</code> のように参照できます（上から順に計算）。<br />
+          ※ eval は使わず、内部で専用パーサーで計算しています。
+        </p>
+
+        {/* 入力欄セクション */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold text-lg">入力欄</h2>
+            <button
+              onClick={addField}
+              className="px-3 py-1 rounded bg-indigo-600 text-white text-sm hover:bg-indigo-700"
+            >
+              ＋ 入力欄を追加
+            </button>
+          </div>
+
+          {fields.map(function (field) {
+            return (
+              <div
+                key={field.id}
+                className="flex items-center gap-2 bg-slate-50 rounded p-3"
+              >
+                <input
+                  type="text"
+                  value={field.name}
+                  onChange={function (e) {
+                    updateFieldName(field.id, e.target.value);
+                  }}
+                  className="w-1/3 border rounded px-2 py-1 text-sm"
+                  placeholder="欄の名前（例: 売上, 原価）"
+                />
+                <span className="text-slate-500">=</span>
+                <input
+                  type="number"
+                  value={field.value}
+                  onChange={function (e) {
+                    updateFieldValue(field.id, e.target.value);
+                  }}
+                  className="flex-1 border rounded px-2 py-1 text-sm"
+                  placeholder="数値"
+                />
+                <span className="text-xs font-mono text-slate-500 bg-slate-200 rounded px-2 py-1">
+                  {"field" + field.id}
+                </span>
+                <button
+                  onClick={function () {
+                    removeField(field.id);
+                  }}
+                  className="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded"
+                >
+                  削除
+                </button>
+              </div>
+            );
+          })}
+        </section>
+
+        {/* 計算式セクション */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold text-lg">計算式</h2>
+            <button
+              onClick={addFormula}
+              className="px-3 py-1 rounded bg-emerald-600 text-white text-sm hover:bg-emerald-700"
+            >
+              ＋ 計算式を追加
+            </button>
+          </div>
+
+          {formulas.map(function (formula, index) {
+            const resultText = formulaResults[index];
+
+            return (
+              <div key={formula.id} className="bg-emerald-50 rounded p-3 space-y-2">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={formula.label}
+                    onChange={function (e) {
+                      updateFormula(formula.id, "label", e.target.value);
+                    }}
+                    className="flex-1 border rounded px-2 py-1 text-sm"
+                    placeholder="計算式の名前（例: 粗利, 利益率）"
+                  />
+                  <button
+                    onClick={function () {
+                      removeFormula(formula.id);
+                    }}
+                    className="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded"
+                  >
+                    削除
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={formula.expression}
+                    onChange={function (e) {
+                      updateFormula(formula.id, "expression", e.target.value);
+                    }}
+                    className="flex-1 border rounded px-2 py-1 text-xs font-mono"
+                    placeholder="例: field1 - field2 * 0.8 や calc1 * 1.1"
+                  />
+                  <span className="text-slate-500">=</span>
+                  <div className="w-32 text-right font-bold text-emerald-700">
+                    {resultText}
+                  </div>
+                </div>
+                {/* 演算子・記号ボタンパネル */}
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {OP_TOKENS.map(function (op) {
+                    return (
+                      <button
+                        key={"op-" + formula.id + "-" + op.token}
+                        type="button"
+                        onClick={function () {
+                          insertToken(formula.id, op.token);
+                        }}
+                        className="px-2 py-1 text-[11px] rounded-full border border-slate-300 bg-white hover:bg-slate-100"
+                        title={"この式に " + op.token + " を挿入"}
+                      >
+                        {op.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* この式で使える変数一覧 */}
+                <div className="mt-1 text-[10px] text-slate-600 space-y-1">
+                  <div className="font-semibold">この式で使える変数:</div>
+                  {/* 入力欄 */}
+                  {fields.map(function (f) {
+                    const label =
+                      f.name && f.name.trim().length > 0 ? f.name : "（未命名）";
+                    return (
+                      <div key={"field-" + f.id}>
+                        {"field" + f.id} = {label}
+                      </div>
+                    );
+                  })}
+
+                  {/* 前の計算式の結果 */}
+                  {index > 0 && (
+                    <div className="mt-1">
+                      <div className="font-semibold">前の計算式の結果:</div>
+                      {formulas.slice(0, index).map(function (prevFormula) {
+                        const label =
+                          prevFormula.label &&
+                          prevFormula.label.trim().length > 0
+                            ? prevFormula.label
+                            : "計算式" + prevFormula.id;
+                        return (
+                          <div key={"calc-" + prevFormula.id}>
+                            {"calc" + prevFormula.id} = {label}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* 変数ボタン：field + 前のcalc */}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {fields.map(function (f) {
+                    const label =
+                      f.name && f.name.trim().length > 0 ? f.name : "（未命名）";
+                    return (
+                      <button
+                        key={"btn-field-" + formula.id + "-" + f.id}
+                        type="button"
+                        onClick={function () {
+                          insertToken(formula.id, "field" + f.id);
+                        }}
+                        className="px-2 py-1 text-[11px] rounded-full border border-emerald-400 bg-white hover:bg-emerald-50"
+                        title={"この式に field" + f.id + " を挿入"}
+                      >
+                        {label}（field{f.id}）
+                      </button>
+                    );
+                  })}
+
+                  {formulas.slice(0, index).map(function (prevFormula) {
+                    const label =
+                      prevFormula.label &&
+                      prevFormula.label.trim().length > 0
+                        ? prevFormula.label
+                        : "計算式" + prevFormula.id;
+                    return (
+                      <button
+                        key={"btn-calc-" + formula.id + "-" + prevFormula.id}
+                        type="button"
+                        onClick={function () {
+                          insertToken(formula.id, "calc" + prevFormula.id);
+                        }}
+                        className="px-2 py-1 text-[11px] rounded-full border border-teal-400 bg-white hover:bg-teal-50"
+                        title={"この式に calc" + prevFormula.id + " を挿入"}
+                      >
+                        {label}（calc{prevFormula.id}）
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </section>
+
+        <section className="text-xs text-slate-600 bg-slate-50 rounded p-3">
+          <div className="font-semibold mb-1">使い方</div>
+          <ul className="list-disc ml-4 space-y-1">
+            <li>上の入力欄で「売上」「原価」「人件費」など名前と数値を設定します。</li>
+            <li>
+              計算式では{" "}
+              <code className="bg-slate-100 px-1">field1</code> のように指定して、その欄の値を参照します。
+            </li>
+            <li>
+              さらに、上にある計算式の結果は{" "}
+              <code className="bg-slate-100 px-1">calc1</code>,{" "}
+              <code className="bg-slate-100 px-1">calc2</code> のように参照できます。
+              （上の行から順に計算します）
+            </li>
+            <li>
+              変数ボタンを押すと、その変数（field や calc）が式の末尾に自動で挿入されます。
+            </li>
+            <li>
+              使える演算子: <code>+ - * / ( )</code>（現時点）
+            </li>
+          </ul>
+        </section>
+      </div>
+    );
+  }
+
+  const root = ReactDOM.createRoot(document.getElementById("root"));
+  root.render(<CustomCalculator />);
+</script>
+
+
+
+</body>
+</html>
