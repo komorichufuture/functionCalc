@@ -17,7 +17,9 @@
 
   <!-- JSX を Babel で変換する設定 -->
   <script type="text/babel" data-presets="env,react">
-  const { useState } = React;
+  const { useState, useEffect } = React;
+
+  const STORAGE_KEY = "customCalculator_v1";
 
   // 演算子・記号ボタンの定義
   const OP_TOKENS = [
@@ -27,6 +29,16 @@
     { label: "/", token: "/" },
     { label: "(", token: "(" },
     { label: ")", token: ")" },
+  ];
+
+  // 初期データ
+  const INITIAL_FIELDS = [
+    { id: 1, name: "数値1", value: "" },
+    { id: 2, name: "数値2", value: "" },
+  ];
+
+  const INITIAL_FORMULAS = [
+    { id: 1, label: "合計", expression: "field1 + field2" },
   ];
 
   // --- 安全な式評価エンジン ---
@@ -225,21 +237,50 @@
     }
   }
 
+  function loadFromStorage() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      return data;
+    } catch (e) {
+      return null;
+    }
+  }
+
   // --- React アプリ本体 ---
   function CustomCalculator() {
     // 入力欄
-    const [fields, setFields] = useState([
-      { id: 1, name: "数値1", value: "" },
-      { id: 2, name: "数値2", value: "" },
-    ]);
+    const [fields, setFields] = useState(() =>
+      INITIAL_FIELDS.map((f) => ({ ...f }))
+    );
 
     // 計算式
-    const [formulas, setFormulas] = useState([
-      { id: 1, label: "合計", expression: "field1 + field2" },
-    ]);
+    const [formulas, setFormulas] = useState(() =>
+      INITIAL_FORMULAS.map((f) => ({ ...f }))
+    );
 
     const [nextFieldId, setNextFieldId] = useState(3);
     const [nextFormulaId, setNextFormulaId] = useState(2);
+
+    // 初回マウント時に保存データがあれば読み込む
+    useEffect(() => {
+      const saved = loadFromStorage();
+      if (
+        saved &&
+        Array.isArray(saved.fields) &&
+        Array.isArray(saved.formulas)
+      ) {
+        setFields(saved.fields);
+        setFormulas(saved.formulas);
+        if (typeof saved.nextFieldId === "number") {
+          setNextFieldId(saved.nextFieldId);
+        }
+        if (typeof saved.nextFormulaId === "number") {
+          setNextFormulaId(saved.nextFormulaId);
+        }
+      }
+    }, []);
 
     // 入力欄を追加
     function addField() {
@@ -375,19 +416,98 @@
       return displayResults;
     }
 
+    // 保存
+    function handleSave() {
+      const data = {
+        fields,
+        formulas,
+        nextFieldId,
+        nextFormulaId,
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+        alert("現在の入力内容を保存しました。");
+      } catch (e) {
+        alert("保存に失敗しました（容量などの問題の可能性があります）。");
+      }
+    }
+
+    // 読み込み
+    function handleLoad() {
+      const saved = loadFromStorage();
+      if (
+        !saved ||
+        !Array.isArray(saved.fields) ||
+        !Array.isArray(saved.formulas)
+      ) {
+        alert("保存されているデータが見つかりませんでした。");
+        return;
+      }
+      setFields(saved.fields);
+      setFormulas(saved.formulas);
+      if (typeof saved.nextFieldId === "number") {
+        setNextFieldId(saved.nextFieldId);
+      } else {
+        setNextFieldId(3);
+      }
+      if (typeof saved.nextFormulaId === "number") {
+        setNextFormulaId(saved.nextFormulaId);
+      } else {
+        setNextFormulaId(2);
+      }
+      alert("保存データを読み込みました。");
+    }
+
+    // 新規作成（リセット）
+    function handleReset() {
+      setFields(INITIAL_FIELDS.map((f) => ({ ...f })));
+      setFormulas(INITIAL_FORMULAS.map((f) => ({ ...f })));
+      setNextFieldId(3);
+      setNextFormulaId(2);
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch (e) {}
+      alert("入力内容をリセットしました。");
+    }
+
     // 上から順に全計算式を評価
     const formulaResults = evaluateAll(formulas, fields);
 
     return (
       <div className="max-w-3xl mx-auto mt-6 bg-white rounded-xl shadow p-6 space-y-6">
-        <h1 className="text-2xl font-bold mb-2">カスタム計算機</h1>
-        <p className="text-sm text-slate-600">
-          下の「入力欄」の値を使って、「計算式」で自由な計算を作れます。<br />
-          各計算式の結果は{" "}
-          <code className="bg-slate-100 px-1">calc1</code>,{" "}
-          <code className="bg-slate-100 px-1">calc2</code> のように参照できます（上から順に計算）。<br />
-          ※ eval は使わず、内部で専用パーサーで計算しています。
-        </p>
+        {/* ヘッダー + 保存/読み込みボタン */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h1 className="text-2xl font-bold mb-1">カスタム計算機</h1>
+            <p className="text-sm text-slate-600">
+              下の「入力欄」の値を使って、「計算式」で自由な計算を作れます。<br />
+              各計算式の結果は{" "}
+              <code className="bg-slate-100 px-1">calc1</code>,{" "}
+              <code className="bg-slate-100 px-1">calc2</code> のように参照できます（上から順に計算）。<br />
+              ※ eval は使わず、内部で専用パーサーで計算しています。
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={handleSave}
+              className="px-3 py-1 rounded bg-sky-600 text-white text-xs sm:text-sm hover:bg-sky-700"
+            >
+              保存（このブラウザ）
+            </button>
+            <button
+              onClick={handleLoad}
+              className="px-3 py-1 rounded bg-emerald-600 text-white text-xs sm:text-sm hover:bg-emerald-700"
+            >
+              読み込み
+            </button>
+            <button
+              onClick={handleReset}
+              className="px-3 py-1 rounded bg-slate-500 text-white text-xs sm:text-sm hover:bg-slate-600"
+            >
+              新規作成
+            </button>
+          </div>
+        </div>
 
         {/* 入力欄セクション */}
         <section className="space-y-3">
@@ -617,6 +737,9 @@
             </li>
             <li>
               使える演算子: <code>+ - * / ( )</code>（現時点）
+            </li>
+            <li>
+              ブラウザごとに設定が保存されます（別の端末・ブラウザとは共有されません）。
             </li>
           </ul>
         </section>
