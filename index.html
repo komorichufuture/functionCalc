@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <title>カスタム計算機（JSON保存付き）</title>
+  <title>カスタム計算機（JSON保存 + 基本関数付き）</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <!-- 見た目用（無くても動く） -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -19,7 +19,7 @@
   <script type="text/babel" data-presets="env,react">
   const { useState, useRef } = React;
 
-  // 演算子・記号ボタンの定義
+  // 演算子・記号ボタン
   const OP_TOKENS = [
     { label: "+", token: "+" },
     { label: "-", token: "-" },
@@ -29,8 +29,26 @@
     { label: ")", token: ")" },
   ];
 
+  // 基本関数・定数ボタン
+  const FUNC_TOKENS = [
+    { label: "log(x)", token: "log(" },   // 常用対数
+    { label: "ln(x)",  token: "ln(" },    // 自然対数
+    { label: "sqrt(x)", token: "sqrt(" }, // 平方根
+    { label: "exp(x)",  token: "exp(" },  // e^x
+    { label: "π",       token: "pi" },    // 円周率
+    { label: "e",       token: "e" },     // ネイピア数
+  ];
+
+  const FUNC_MAP = {
+    log: (x) => Math.log10(x),
+    ln:  (x) => Math.log(x),
+    sqrt:(x) => Math.sqrt(x),
+    exp: (x) => Math.exp(x),
+  };
+
   // --- 安全な式評価エンジン ---
-  // サポート: 数値, 変数名(field1, calc2 など), + - * /, 括弧 ()
+  // サポート:
+  // 数値, 変数名(field1, calc2 など), + - * /, 括弧 (), 関数 log/ln/sqrt/exp, 定数 pi/e
   function tokenize(expr) {
     const tokens = [];
     let i = 0;
@@ -65,7 +83,7 @@
         continue;
       }
 
-      // 識別子 (変数名)
+      // 識別子 (変数名 or 関数名)
       if (
         (ch >= "a" && ch <= "z") ||
         (ch >= "A" && ch <= "Z") ||
@@ -87,7 +105,15 @@
             break;
           }
         }
-        tokens.push({ type: "identifier", value: idStr });
+
+        // 関数かどうか（log, ln, sqrt, exp）
+        const lower = idStr.toLowerCase();
+        if (lower === "log" || lower === "ln" || lower === "sqrt" || lower === "exp") {
+          tokens.push({ type: "function", value: lower }); // 関数は小文字で統一
+        } else {
+          // それ以外は変数扱い（field1, calc2, pi, e など）
+          tokens.push({ type: "identifier", value: idStr });
+        }
         continue;
       }
 
@@ -104,7 +130,7 @@
     return tokens;
   }
 
-  // Shunting-yard で中置 -> 逆ポーランド
+  // Shunting-yard で中置 -> 逆ポーランド (RPN)
   function toRPN(tokens) {
     const output = [];
     const opStack = [];
@@ -113,7 +139,11 @@
 
     tokens.forEach((tok) => {
       if (tok.type === "number" || tok.type === "identifier") {
+        // 数値と変数はそのまま出力へ
         output.push(tok);
+      } else if (tok.type === "function") {
+        // 関数トークンはスタックへ
+        opStack.push(tok);
       } else if (tok.type === "operator") {
         const v = tok.value;
 
@@ -122,20 +152,29 @@
         } else if (v === ")") {
           let found = false;
           while (opStack.length > 0) {
-            const top = opStack.pop();
-            if (top.value === "(") {
+            const top = opStack[opStack.length - 1];
+            if (top.type === "operator" && top.value === "(") {
               found = true;
+              opStack.pop(); // "(" を捨てる
               break;
             }
-            output.push(top);
+            output.push(opStack.pop());
           }
           if (!found) {
             throw new Error("括弧の対応が不正です");
           }
+          // "(" の直前に関数があれば、それも出力へ
+          if (opStack.length > 0 && opStack[opStack.length - 1].type === "function") {
+            output.push(opStack.pop());
+          }
         } else if (isOp(v)) {
+          // 演算子の優先順位処理
           while (opStack.length > 0) {
             const top = opStack[opStack.length - 1];
-            if (
+            if (top.type === "function") {
+              // 関数は常に演算子より優先
+              output.push(opStack.pop());
+            } else if (
               top.type === "operator" &&
               isOp(top.value) &&
               prec[top.value] >= prec[v]
@@ -154,9 +193,10 @@
       }
     });
 
+    // 残りをすべて出力へ
     while (opStack.length > 0) {
       const top = opStack.pop();
-      if (top.value === "(" || top.value === ")") {
+      if (top.type === "operator" && (top.value === "(" || top.value === ")")) {
         throw new Error("括弧の対応が不正です(終端)");
       }
       output.push(top);
@@ -181,24 +221,44 @@
           throw new Error("変数が数値ではありません: " + name);
         }
         stack.push(v);
+      } else if (tok.type === "function") {
+        const fname = tok.value; // log / ln / sqrt / exp
+        if (stack.length < 1) {
+          throw new Error("関数 " + fname + " の引数が足りません");
+        }
+        const x = stack.pop();
+        const fn = FUNC_MAP[fname];
+        if (!fn) {
+          throw new Error("未対応の関数: " + fname);
+        }
+        const r = fn(x);
+        if (Number.isNaN(r) || !Number.isFinite(r)) {
+          throw new Error("関数 " + fname + " の結果が不正です");
+        }
+        stack.push(r);
       } else if (tok.type === "operator") {
         const op = tok.value;
-        if (stack.length < 2) {
-          throw new Error("オペランド不足");
-        }
-        const b = stack.pop();
-        const a = stack.pop();
-        let r;
-        if (op === "+") r = a + b;
-        else if (op === "-") r = a - b;
-        else if (op === "*") r = a * b;
-        else if (op === "/") {
-          if (b === 0) throw new Error("0除算");
-          r = a / b;
+        if (op === "+" || op === "-" || op === "*" || op === "/") {
+          if (stack.length < 2) {
+            throw new Error("オペランド不足");
+          }
+          const b = stack.pop();
+          const a = stack.pop();
+          let r;
+          if (op === "+") r = a + b;
+          else if (op === "-") r = a - b;
+          else if (op === "*") r = a * b;
+          else if (op === "/") {
+            if (b === 0) throw new Error("0除算");
+            r = a / b;
+          }
+          if (Number.isNaN(r) || !Number.isFinite(r)) {
+            throw new Error("演算結果が不正です");
+          }
+          stack.push(r);
         } else {
           throw new Error("未知の演算子(評価中)");
         }
-        stack.push(r);
       } else {
         throw new Error("未知のトークン(評価中)");
       }
@@ -328,13 +388,22 @@
       });
     }
 
-    // 変数ボタンを押した時に式にトークンを追加する
+    // 式末尾にトークンを追加
     function insertToken(formulaId, token) {
       setFormulas(function (prev) {
         return prev.map(function (f) {
           if (f.id === formulaId) {
             const base = f.expression || "";
-            const spaced = base.length === 0 ? token : base + " " + token;
+            // 関数名+ "(" などはそのままくっつけたいので、スペースを入れるかどうかは簡易判定
+            const needSpace =
+              base.length > 0 &&
+              !base.endsWith("(") &&
+              !base.endsWith("+") &&
+              !base.endsWith("-") &&
+              !base.endsWith("*") &&
+              !base.endsWith("/") &&
+              !base.endsWith(" ");
+            const spaced = needSpace ? base + " " + token : base + token;
             return { ...f, expression: spaced };
           }
           return f;
@@ -355,6 +424,12 @@
         envBase[name] = v;
       });
 
+      // 定数 pi, e も環境に入れる
+      envBase["pi"] = Math.PI;
+      envBase["PI"] = Math.PI;
+      envBase["e"] = Math.E;
+      envBase["E"] = Math.E;
+
       const calcValues = {}; // { calc1: 数値, ... }
 
       formulas.forEach((formula) => {
@@ -370,7 +445,7 @@
             calcValues["calc" + formula.id] = 0;
           } else {
             const num = res.value;
-            displayResults.push(num.toFixed(2));
+            displayResults.push(num.toFixed(4)); // 関数もあるので少し桁増やす
             calcValues["calc" + formula.id] = num;
           }
         }
@@ -386,7 +461,7 @@
     function handleExportJSON() {
       setImportError("");
       const data = {
-        version: 1,
+        version: 2,
         fields,
         formulas,
         nextFieldId,
@@ -433,7 +508,6 @@
             return {
               id,
               name: typeof f.name === "string" ? f.name : "項目" + id,
-              // value は文字列として扱う
               value:
                 f.value === undefined || f.value === null
                   ? ""
@@ -452,7 +526,6 @@
             };
           });
 
-          // 次ID計算（ファイルに入っていればそれを使い、なければ最大+1）
           const maxFieldId =
             loadedFields.reduce((m, f) => Math.max(m, f.id), 0) || 0;
           const maxFormulaId =
@@ -495,7 +568,13 @@
               各計算式の結果は{" "}
               <code className="bg-slate-100 px-1">calc1</code>,{" "}
               <code className="bg-slate-100 px-1">calc2</code> のように参照できます（上から順に計算）。<br />
-              ※ eval は使わず、内部で専用パーサーで計算しています。
+              関数{" "}
+              <code className="bg-slate-100 px-1">log(x)</code>,{" "}
+              <code className="bg-slate-100 px-1">ln(x)</code>,{" "}
+              <code className="bg-slate-100 px-1">sqrt(x)</code>,{" "}
+              <code className="bg-slate-100 px-1">exp(x)</code> や{" "}
+              <code className="bg-slate-100 px-1">pi</code>,{" "}
+              <code className="bg-slate-100 px-1">e</code> も利用できます。
             </p>
           </div>
 
@@ -517,7 +596,6 @@
                 {importError}
               </div>
             )}
-            {/* hidden file input */}
             <input
               type="file"
               accept="application/json"
@@ -626,12 +704,31 @@
                       updateFormula(formula.id, "expression", e.target.value);
                     }}
                     className="flex-1 border rounded px-2 py-1 text-xs font-mono"
-                    placeholder="例: field1 - field2 * 0.8 や calc1 * 1.1"
+                    placeholder="例: log(field1) + sqrt(field2) や pi * field1^2（※ ^ は未対応）"
                   />
                   <span className="text-slate-500">=</span>
                   <div className="w-32 text-right font-bold text-emerald-700">
                     {resultText}
                   </div>
+                </div>
+
+                {/* 関数ボタンパネル */}
+                <div className="mt-1 flex flex-wrap gap-2">
+                  {FUNC_TOKENS.map(function (fn) {
+                    return (
+                      <button
+                        key={"fn-" + formula.id + "-" + fn.token}
+                        type="button"
+                        onClick={function () {
+                          insertToken(formula.id, fn.token);
+                        }}
+                        className="px-2 py-1 text-[11px] rounded-full border border-indigo-300 bg-white hover:bg-indigo-50"
+                        title={"この式に " + fn.token + " を挿入"}
+                      >
+                        {fn.label}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {/* 演算子・記号ボタンパネル */}
@@ -655,7 +752,7 @@
 
                 {/* この式で使える変数一覧 */}
                 <div className="mt-1 text-[10px] text-slate-600 space-y-1">
-                  <div className="font-semibold">この式で使える変数:</div>
+                  <div className="font-semibold">この式で使える変数・定数:</div>
                   {/* 入力欄 */}
                   {fields.map(function (f) {
                     const label =
@@ -666,6 +763,8 @@
                       </div>
                     );
                   })}
+                  <div>pi / PI = 円周率（{Math.PI.toFixed(4)}…）</div>
+                  <div>e / E = ネイピア数（{Math.E.toFixed(4)}…）</div>
 
                   {/* 前の計算式の結果 */}
                   {index > 0 && (
@@ -748,10 +847,16 @@
               （上の行から順に計算します）
             </li>
             <li>
-              変数ボタンを押すと、その変数（field や calc）が式の末尾に自動で挿入されます。
+              関数{" "}
+              <code className="bg-slate-100 px-1">log(x)</code>（常用対数）,{" "}
+              <code className="bg-slate-100 px-1">ln(x)</code>（自然対数）,{" "}
+              <code className="bg-slate-100 px-1">sqrt(x)</code>,{" "}
+              <code className="bg-slate-100 px-1">exp(x)</code> が使えます。
             </li>
             <li>
-              使える演算子: <code>+ - * / ( )</code>（現時点）
+              定数{" "}
+              <code className="bg-slate-100 px-1">pi</code>,{" "}
+              <code className="bg-slate-100 px-1">e</code> も式の中で利用できます。
             </li>
             <li>
               右上の「設定を書き出し／読み込む」で、計算パターンを JSON ファイルとして保存・共有できます。
