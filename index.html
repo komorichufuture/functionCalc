@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8" />
-  <title>カスタム計算機（関数付き）</title>
+  <title>カスタム計算機（関数＆テンプレート付き）</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <!-- 見た目用（無くても動く） -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -19,7 +19,8 @@
   <script type="text/babel" data-presets="env,react">
   const { useState, useEffect } = React;
 
-  const STORAGE_KEY = "customCalculator_v2";
+  const STORAGE_KEY = "customCalculator_v2";           // 単発保存用
+  const TEMPLATE_KEY = "customCalculator_templates_v1"; // テンプレート一覧用
 
   // 演算子・記号ボタン
   const OP_TOKENS = [
@@ -216,7 +217,6 @@
           throw new Error("未知の演算子です");
         }
       } else if (tok.type === "function") {
-        // 今回の実装だとここには来ない想定（identifier→function変換済み）
         opStack.push(tok);
       } else {
         throw new Error("未知のトークン種別です");
@@ -329,22 +329,43 @@
     }
   }
 
+  function loadTemplatesFromStorage() {
+    try {
+      const raw = localStorage.getItem(TEMPLATE_KEY);
+      if (!raw) return [];
+      const data = JSON.parse(raw);
+      if (!Array.isArray(data)) return [];
+      return data;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveTemplatesToStorage(templates) {
+    try {
+      localStorage.setItem(TEMPLATE_KEY, JSON.stringify(templates));
+    } catch (e) {
+      // 失敗してもアプリは継続
+    }
+  }
+
   // --- React アプリ本体 ---
   function CustomCalculator() {
-    // 入力欄
+    // 入力欄・計算式
     const [fields, setFields] = useState(() =>
       INITIAL_FIELDS.map((f) => ({ ...f }))
     );
-
-    // 計算式
     const [formulas, setFormulas] = useState(() =>
       INITIAL_FORMULAS.map((f) => ({ ...f }))
     );
-
     const [nextFieldId, setNextFieldId] = useState(3);
     const [nextFormulaId, setNextFormulaId] = useState(2);
 
-    // 初回マウント時に保存データがあれば読み込む
+    // テンプレート関連
+    const [templates, setTemplates] = useState(() => loadTemplatesFromStorage());
+    const [selectedTemplateId, setSelectedTemplateId] = useState("");
+
+    // 初回マウント時に単発保存データがあれば読み込む
     useEffect(() => {
       const saved = loadFromStorage();
       if (
@@ -446,7 +467,7 @@
       });
     }
 
-    // 変数や記号ボタンを押した時に式にトークンを追加する
+    // トークンを式に追加
     function insertToken(formulaId, token) {
       setFormulas(function (prev) {
         return prev.map(function (f) {
@@ -497,7 +518,7 @@
       return displayResults;
     }
 
-    // 保存
+    // 単発保存
     function handleSave() {
       const data = {
         fields,
@@ -513,7 +534,7 @@
       }
     }
 
-    // 読み込み
+    // 単発読み込み
     function handleLoad() {
       const saved = loadFromStorage();
       if (
@@ -551,45 +572,166 @@
       alert("入力内容をリセットしました。");
     }
 
+    // テンプレート保存
+    function handleSaveTemplate() {
+      const name = window.prompt("テンプレート名を入力してください（例: 電工_分電盤計算）");
+      if (!name) return;
+
+      const timestamp = Date.now();
+      const newTemplate = {
+        id: timestamp,
+        name,
+        fields,
+        formulas,
+        nextFieldId,
+        nextFormulaId,
+      };
+
+      // 同名テンプレートは上書き（削除してから追加）
+      const filtered = templates.filter((t) => t.name !== name);
+      const updated = filtered.concat(newTemplate);
+      setTemplates(updated);
+      saveTemplatesToStorage(updated);
+      setSelectedTemplateId(String(newTemplate.id));
+      alert("テンプレート「" + name + "」を保存しました。");
+    }
+
+    // テンプレート読み込み
+    function handleLoadTemplate() {
+      if (!selectedTemplateId) {
+        alert("読み込むテンプレートを選択してください。");
+        return;
+      }
+      const tid = Number(selectedTemplateId);
+      const tpl = templates.find((t) => t.id === tid);
+      if (!tpl) {
+        alert("テンプレートが見つかりませんでした。");
+        return;
+      }
+
+      setFields(tpl.fields || INITIAL_FIELDS.map((f) => ({ ...f })));
+      setFormulas(tpl.formulas || INITIAL_FORMULAS.map((f) => ({ ...f })));
+      setNextFieldId(typeof tpl.nextFieldId === "number" ? tpl.nextFieldId : 3);
+      setNextFormulaId(typeof tpl.nextFormulaId === "number" ? tpl.nextFormulaId : 2);
+
+      alert("テンプレート「" + tpl.name + "」を読み込みました。");
+    }
+
+    // テンプレート削除
+    function handleDeleteTemplate() {
+      if (!selectedTemplateId) {
+        alert("削除するテンプレートを選択してください。");
+        return;
+      }
+      const tid = Number(selectedTemplateId);
+      const tpl = templates.find((t) => t.id === tid);
+      if (!tpl) {
+        alert("テンプレートが見つかりませんでした。");
+        return;
+      }
+
+      const ok = window.confirm(
+        "テンプレート「" + tpl.name + "」を削除しますか？（元に戻せません）"
+      );
+      if (!ok) return;
+
+      const updated = templates.filter((t) => t.id !== tid);
+      setTemplates(updated);
+      saveTemplatesToStorage(updated);
+      setSelectedTemplateId("");
+      alert("テンプレートを削除しました。");
+    }
+
     // 上から順に全計算式を評価
     const formulaResults = evaluateAll(formulas, fields);
 
     return (
       <div className="max-w-3xl mx-auto mt-6 bg-white rounded-xl shadow p-6 space-y-6">
         {/* ヘッダー + 保存/読み込みボタン */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-bold mb-1">カスタム計算機</h1>
-            <p className="text-sm text-slate-600">
-              下の「入力欄」の値を使って、「計算式」で自由な計算を作れます。<br />
-              各計算式の結果は{" "}
-              <code className="bg-slate-100 px-1">calc1</code>,{" "}
-              <code className="bg-slate-100 px-1">calc2</code> のように参照できます（上から順に計算）。<br />
-              関数は{" "}
-              <code className="bg-slate-100 px-1">sqrt, sin, cos, tan, log, ln</code>{" "}
-              を利用可能です（角度はラジアン）。<br />
-              ※ eval は使わず、内部で専用パーサーで計算しています。
-            </p>
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <h1 className="text-2xl font-bold mb-1">カスタム計算機</h1>
+              <p className="text-sm text-slate-600">
+                下の「入力欄」の値を使って、「計算式」で自由な計算を作れます。<br />
+                各計算式の結果は{" "}
+                <code className="bg-slate-100 px-1">calc1</code>,{" "}
+                <code className="bg-slate-100 px-1">calc2</code> のように参照できます（上から順に計算）。<br />
+                関数は{" "}
+                <code className="bg-slate-100 px-1">sqrt, sin, cos, tan, log, ln</code>{" "}
+                を利用可能です（角度はラジアン）。<br />
+                ※ eval は使わず、内部で専用パーサーで計算しています。
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={handleSave}
+                className="px-3 py-1 rounded bg-sky-600 text-white text-xs sm:text-sm hover:bg-sky-700"
+              >
+                保存（このブラウザ）
+              </button>
+              <button
+                onClick={handleLoad}
+                className="px-3 py-1 rounded bg-emerald-600 text-white text-xs sm:text-sm hover:bg-emerald-700"
+              >
+                読み込み
+              </button>
+              <button
+                onClick={handleReset}
+                className="px-3 py-1 rounded bg-slate-500 text-white text-xs sm:text-sm hover:bg-slate-600"
+              >
+                新規作成
+              </button>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              onClick={handleSave}
-              className="px-3 py-1 rounded bg-sky-600 text-white text-xs sm:text-sm hover:bg-sky-700"
-            >
-              保存（このブラウザ）
-            </button>
-            <button
-              onClick={handleLoad}
-              className="px-3 py-1 rounded bg-emerald-600 text-white text-xs sm:text-sm hover:bg-emerald-700"
-            >
-              読み込み
-            </button>
-            <button
-              onClick={handleReset}
-              className="px-3 py-1 rounded bg-slate-500 text-white text-xs sm:text-sm hover:bg-slate-600"
-            >
-              新規作成
-            </button>
+
+          {/* テンプレート操作エリア */}
+          <div className="border border-slate-200 rounded-lg p-3 bg-slate-50 space-y-2">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div className="text-sm font-semibold text-slate-700">
+                テンプレート（計算パターン）管理
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={handleSaveTemplate}
+                  className="px-3 py-1 rounded bg-violet-600 text-white text-xs sm:text-sm hover:bg-violet-700"
+                >
+                  現在の設定をテンプレート保存
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
+              <select
+                className="flex-1 border rounded px-2 py-1 text-xs sm:text-sm bg-white"
+                value={selectedTemplateId}
+                onChange={(e) => setSelectedTemplateId(e.target.value)}
+              >
+                <option value="">テンプレートを選択...</option>
+                {templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.name}
+                  </option>
+                ))}
+              </select>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={handleLoadTemplate}
+                  className="px-3 py-1 rounded bg-emerald-600 text-white text-xs sm:text-sm hover:bg-emerald-700"
+                >
+                  テンプレート読み込み
+                </button>
+                <button
+                  onClick={handleDeleteTemplate}
+                  className="px-3 py-1 rounded bg-rose-600 text-white text-xs sm:text-sm hover:bg-rose-700"
+                >
+                  テンプレート削除
+                </button>
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              テンプレートはこのブラウザ内に複数保存されます。<br className="sm:hidden" />
+              例：「電工_幹線計算」「太陽光_パネル枚数」「統計_誤差計算」など。
+            </p>
           </div>
         </div>
 
@@ -875,7 +1017,7 @@
               使える演算子: <code>+ - * / ( )</code>
             </li>
             <li>
-              ブラウザごとに設定が保存されます（別の端末・ブラウザとは共有されません）。
+              テンプレートはこのブラウザに複数保存できます（現場ごと・用途ごとに使い分け可能）。
             </li>
           </ul>
         </section>
